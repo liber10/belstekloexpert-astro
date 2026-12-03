@@ -3,6 +3,21 @@ import Button from '@/components/common/Button.astro';
 import BaseLayout from '@/layouts/BaseLayout.astro';
 import { contacts } from '@/data/contacts';
 import { site } from '@/data/site';
+import { getLeadRuntimeEnv } from '@/lib/lead-hub';
+import { leadReceiptCookie, leadReceiptOptions, readLeadReceipt } from '@/lib/lead-receipt';
+import { measurementConsent } from '@/lib/measurement';
+
+export const prerender = false;
+
+Astro.response.headers.set('Cache-Control', 'private, no-store');
+const receiptValue = Astro.cookies.get(leadReceiptCookie)?.value;
+const receipt = Astro.cookies.get(measurementConsent)?.value === 'granted'
+  ? readLeadReceipt(receiptValue, getLeadRuntimeEnv().WEB_INGEST_API_KEY)
+  : null;
+if (receiptValue) Astro.cookies.delete(leadReceiptCookie, {
+  path: leadReceiptOptions.path,
+  secure: Astro.url.protocol === 'https:',
+});
 ---
 
 <BaseLayout
@@ -11,6 +26,7 @@ import { site } from '@/data/site';
   canonical={`${site.domain}/spasibo/`}
   noindex
 >
+  {receipt && <span hidden data-lead-receipt={receipt.leadId} data-service-type={receipt.serviceType}></span>}
   <section class="section section--soft">
     <div class="container">
       <p class="section__eyebrow">Заявка принята</p>
@@ -25,13 +41,4 @@ import { site } from '@/data/site';
     </div>
   </section>
 
-  <script is:inline>
-    (() => {
-      window.addEventListener('DOMContentLoaded', () => {
-        const params = new URLSearchParams(window.location.search);
-        const leadId = params.get('leadId') || undefined;
-        window.bseTrack?.('lead_success', { lead_id: leadId });
-      });
-    })();
-  </script>
 </BaseLayout>

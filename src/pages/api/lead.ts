@@ -1,6 +1,8 @@
 import type { APIRoute } from 'astro';
 import { createHash } from 'node:crypto';
 import { legal } from '@/config/legal';
+import { createLeadReceipt, leadReceiptCookie, leadReceiptOptions } from '@/lib/lead-receipt';
+import { attributionFields, measurementConsent, measurementService, sanitizeAttribution } from '@/lib/measurement';
 import {
   classifyDeliveryFailure,
   getLeadRuntimeEnv,
@@ -39,19 +41,6 @@ const leadFieldKeys = [
   'decoded_vehicle',
   'form_source',
   'submission_id',
-  'page_url',
-  'landing_url',
-  'referrer',
-  'utm_source',
-  'utm_medium',
-  'utm_campaign',
-  'utm_content',
-  'utm_term',
-  'gclid',
-  'gbraid',
-  'wbraid',
-  'yclid',
-  'fbclid',
   'privacy_consent',
   'privacy_version',
   'consent_version',
@@ -59,7 +48,7 @@ const leadFieldKeys = [
   'consent_at',
 ];
 
-export const POST: APIRoute = async ({ request, redirect }) => {
+export const POST: APIRoute = async ({ request, redirect, cookies, url }) => {
   const wantsJson = request.headers.get('accept')?.includes('application/json') ?? false;
   let formData: FormData;
 
@@ -74,6 +63,7 @@ export const POST: APIRoute = async ({ request, redirect }) => {
   const formType = getFormString(formData, 'form_source') || getFormString(formData, 'service') || 'site_form';
   const env = getLeadRuntimeEnv();
   const deliveryMode = resolveLeadDeliveryMode(env);
+  const measurementAllowed = cookies.get(measurementConsent)?.value === 'granted';
   await auditSubmission({ correlationId: submissionId, event: 'received', formType, env });
 
   if (getFormString(formData, 'company')) {
@@ -108,11 +98,15 @@ export const POST: APIRoute = async ({ request, redirect }) => {
   const fields = Object.fromEntries(
     leadFieldKeys.map((key) => [key, getFormString(formData, key)]),
   );
+  Object.assign(fields, sanitizeAttribution(
+    Object.fromEntries([...attributionFields, 'page_url'].map((key) => [key, getFormString(formData, key)])),
+    url.origin,
+    measurementAllowed,
+  ));
   fields.privacy_version = legal.policyVersion;
   fields.consent_version = legal.consentVersion;
   fields.consent_text_hash = createHash('sha256').update(legal.consentText, 'utf8').digest('hex');
   fields.consent_at = new Date().toISOString();
-  let deliveryStage: 'hub' | 'telegram_bridge' = 'hub';
 
   try {
     if (deliveryMode === 'legacy') {
@@ -127,7 +121,7 @@ export const POST: APIRoute = async ({ request, redirect }) => {
         );
       }
       await sendLeadToTelegram({ leadId, fields, photos });
-      return wantsJson ? json({ ok: true, leadId, correlationId: submissionId }) : redirect(`/spasibo/?leadId=${leadId}`, 303);
+      return wantsJson ? json({ ok: true, leadId, correlationId: submissionId }) : redirect('/spasibo/', 303);
     }
 
     if (deliveryMode === 'hub' && photos.length) {
@@ -149,61 +143,43 @@ export const POST: APIRoute = async ({ request, redirect }) => {
     });
 
     if (deliveryMode === 'hub-with-legacy-telegram') {
-      deliveryStage = 'telegram_bridge';
-      const claimed = await updateLegacyTelegramDelivery({
-        leadId: hubLead.leadId,
-        action: 'claim',
-        env,
-      });
-
-      if (claimed) {
-        try {
-          const photoUrls = photoRefs.length
-            ? await getLeadPhotoUrls({ leadId: hubLead.leadId, env })
-            : [];
-          await sendLeadToTelegram({
-            leadId: hubLead.publicId,
-            fields,
-            photos,
-            photoUrls,
-          });
-        } catch {
+      try {
+        const claimed = await updateLegacyTelegramDelivery({ leadId: hubLead.leadId, action: 'claim', env });
+        if (claimed) {
           try {
-            await updateLegacyTelegramDelivery({
-              leadId: hubLead.leadId,
-              action: 'release',
-              env,
-            });
-          } catch {
-            console.error('Legacy Telegram delivery release failed.', {
-              leadId: hubLead.publicId,
-            });
+            const photoUrls = photoRefs.length
+              ? await getLeadPhotoUrls({ leadId: hubLead.leadId, env })
+              : [];
+            await sendLeadToTelegram({ leadId: hubLead.publicId, fields, photos, photoUrls });
+          } catch (error) {
+            await updateLegacyTelegramDelivery({ leadId: hubLead.leadId, action: 'release', env });
+            throw error;
           }
-          throw new Error('Legacy Telegram delivery failed.');
+          await updateLegacyTelegramDelivery({ leadId: hubLead.leadId, action: 'complete', env });
         }
-
-        try {
-          await updateLegacyTelegramDelivery({
-            leadId: hubLead.leadId,
-            action: 'complete',
-            env,
-          });
-        } catch {
-          console.error('Legacy Telegram delivery completion failed.', {
-            leadId: hubLead.publicId,
-          });
-        }
+      } catch (error) {
+        console.error('Legacy Telegram delivery failed.', {
+          correlationId: submissionId,
+          code: classifyDeliveryFailure('telegram_bridge', error),
+        });
       }
     }
 
+    if (measurementAllowed && !hubLead.deduplicated && env.WEB_INGEST_API_KEY) {
+      const serviceType = measurementService(fields, photos.length + photoRefs.length);
+      cookies.set(leadReceiptCookie, createLeadReceipt(hubLead.publicId, serviceType, env.WEB_INGEST_API_KEY), {
+        ...leadReceiptOptions,
+        secure: url.protocol === 'https:',
+      });
+    }
     return wantsJson
       ? json({ ok: true, leadId: hubLead.publicId, deduplicated: hubLead.deduplicated, correlationId: submissionId })
-      : redirect(`/spasibo/?leadId=${encodeURIComponent(hubLead.publicId)}`, 303);
+      : redirect('/spasibo/', 303);
   } catch (error) {
-    const diagnosticCode = classifyDeliveryFailure(deliveryStage, error);
+    const diagnosticCode = classifyDeliveryFailure('hub', error);
     console.error('Lead delivery failed.', {
       correlationId: submissionId,
-      stage: deliveryStage,
+      stage: 'hub',
       code: diagnosticCode,
       upstreamStatus: error instanceof LeadHubRequestError ? error.status : undefined,
     });
@@ -253,6 +229,7 @@ function json(payload: Record<string, unknown>, status = 200) {
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
     },
   });
 }

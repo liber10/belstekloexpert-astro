@@ -401,3 +401,56 @@ describe('site Lead Hub client', () => {
     ).toBe('telegram_bridge_unavailable');
   });
 });
+import { createLeadReceipt, readLeadReceipt } from '../src/lib/lead-receipt';
+import { measurementService, sanitizeAttribution } from '../src/lib/measurement';
+
+describe('site conversion receipt and attribution', () => {
+  const siteOrigin = 'https://example.test';
+  const key = 'test-only-secret';
+  const leadId = 'BSE-20261203-00000000';
+
+  it('accepts a signed receipt and rejects a forged or missing receipt', () => {
+    const receipt = createLeadReceipt(leadId, 'windshield', key);
+    expect(readLeadReceipt(receipt, key)).toEqual({ leadId, serviceType: 'windshield' });
+    expect(readLeadReceipt(receipt, 'another-test-key')).toBeNull();
+    expect(readLeadReceipt(receipt.replace('windshield', 'fleet'), key)).toBeNull();
+    expect(readLeadReceipt(leadId, key)).toBeNull();
+    expect(readLeadReceipt(undefined, key)).toBeNull();
+  });
+
+  it('expires the receipt after two minutes', () => {
+    vi.useFakeTimers();
+    try {
+      const receipt = createLeadReceipt(leadId, 'general', key);
+      vi.advanceTimersByTime(120_000);
+      expect(readLeadReceipt(receipt, key)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('requires measurement consent and stores campaign data without query strings in URLs', () => {
+    const fields = {
+      gclid: 'synthetic-gclid', gbraid: 'synthetic-gbraid', wbraid: 'synthetic-wbraid',
+      utm_source: 'google', utm_medium: 'cpc', utm_campaign: 'test',
+      utm_content: 'creative', utm_term: 'glass',
+      landing_url: `${siteOrigin}/repair/?param=synthetic#fragment`,
+      page_url: `${siteOrigin}/contacts/?param=synthetic`,
+      referrer: 'https://search.example/?param=synthetic',
+      phone: 'TEST-PII',
+    };
+    expect(sanitizeAttribution(fields, siteOrigin, false)).toEqual({});
+    expect(sanitizeAttribution(fields, siteOrigin, true)).toEqual({
+      ...Object.fromEntries(Object.entries(fields).filter(([key]) =>
+        key.startsWith('utm_') || ['gclid', 'gbraid', 'wbraid'].includes(key))),
+      landing_url: `${siteOrigin}/repair/`, page_url: `${siteOrigin}/contacts/`,
+      referrer: 'https://search.example',
+    });
+    expect(sanitizeAttribution({ gclid: 'not valid', landing_url: 'https://other.example/' }, siteOrigin, true)).toEqual({});
+  });
+
+  it('uses controlled service categories instead of echoing form text', () => {
+    expect(measurementService({ service: 'Ремонт сколов лобового стекла' }, 1)).toBe('chip_repair');
+    expect(measurementService({ service: 'arbitrary text', comment: 'TEST-PII' }, 0)).toBe('general');
+  });
+});

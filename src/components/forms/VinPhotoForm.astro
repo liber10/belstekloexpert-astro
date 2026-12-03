@@ -310,6 +310,7 @@ const vehicleCatalogJson = JSON.stringify(vehicleCatalog);
       });
 
       form.addEventListener('submit', async (event) => {
+        if (event.defaultPrevented) return;
         const files = getSelectedFiles(input);
         if (!files.length || !window.fetch || !window.FormData || typeof HTMLCanvasElement === 'undefined') {
           return;
@@ -324,12 +325,14 @@ const vehicleCatalogJson = JSON.stringify(vehicleCatalog);
         const digits = phone instanceof HTMLInputElement ? phone.value.replace(/\D/g, '') : '';
         if (digits.length < 9) {
           setStatus(status, 'Укажите телефон, чтобы мастер смог связаться с вами.', 'error');
+          form.dispatchEvent(new Event('bse:form-error', { bubbles: true }));
           phone instanceof HTMLInputElement && phone.focus();
           return;
         }
 
         if (files.length > maxPhotoCount) {
           setStatus(status, `Можно отправить не более ${maxPhotoCount} фото.`, 'error');
+          form.dispatchEvent(new Event('bse:form-error', { bubbles: true }));
           return;
         }
 
@@ -364,24 +367,18 @@ const vehicleCatalogJson = JSON.stringify(vehicleCatalog);
           });
           const payload = await response.json().catch(() => ({}));
 
-          if (!response.ok || payload.ok === false) {
+          if (!response.ok || payload.ok !== true) {
             throw new Error(payload.message || 'Не удалось отправить заявку. Попробуйте ещё раз.');
           }
 
-          if (typeof window.bseTrack === 'function') {
-            window.bseTrack('lead_success', {
-              form_service: form.querySelector('[name="service"]')?.value || 'Оценка по фото',
-              photo_count: files.length,
-            });
-          }
-
-          const thanksUrl = new URL('/spasibo/', window.location.origin);
-          if (payload.leadId) thanksUrl.searchParams.set('leadId', payload.leadId);
-          window.location.href = thanksUrl.toString();
+          const submissionId = form.querySelector('[data-submission-id]');
+          if (submissionId instanceof HTMLInputElement) submissionId.value = '';
+          window.location.assign('/spasibo/');
         } catch (error) {
           const message =
             error instanceof Error ? error.message : 'Не удалось отправить заявку. Попробуйте ещё раз.';
           setStatus(status, message, 'error');
+          form.dispatchEvent(new Event('bse:form-error', { bubbles: true }));
           setBusy(submitButton, false);
         }
       });
