@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | [Состояние проекта](../PROJECT_STATUS.md) | Dashboard | Актуальный |
 | [Архитектура](architecture.md) | Architecture | Актуальный |
+| [Google Ads и GTM](google-ads-runbook.md) | Operations | Проверка и публикация контейнера |
 | [Roadmap](roadmap.md) | Planning | Актуальный |
 | [Lead Hub runbook](lead-hub-runbook.md) | Operations | Актуальный |
 | [Публичный Telegram-бот](public-telegram-bot-runbook.md) | Operations | Подготовка; production заблокирован `LEGAL-001` |
